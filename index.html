@@ -134,7 +134,7 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-const manifest = await (await fetch('manifest.json')).json();
+const manifest = await (await fetch('manifest.json', { cache: 'no-cache' })).json();   // always the current start and places
 const CITY = manifest.city || 'Berlin';
 document.title = CITY + ' — walk anywhere';
 const QKEY = CITY === 'Berlin' ? 'berlinQuality' : CITY.toLowerCase() + 'Quality';
@@ -13735,7 +13735,31 @@ function teleport(x, y, headingTo) {
 }
 const isTouch = matchMedia('(pointer: coarse)').matches;
 const startEl = document.getElementById('start');
-startEl.addEventListener('click', () => { startEl.style.display = 'none'; if (!isTouch) canvas.requestPointerLock?.(); });
+startEl.addEventListener('click', () => { if (!START.ok) return; startEl.style.display = 'none'; if (!isTouch) canvas.requestPointerLock?.(); });
+// the start waits until the street around you is complete: buildings and streets, trees, landmarks, hills, trams (and the photo city where it streams)
+const START = { ok: false, t0: performance.now(), calm: 0, last: '' };
+function startReadyTick(dt) {
+  if (START.ok) return;
+  const cx = camera.position.x, cy = -camera.position.z, nT = [...tiles.values()].filter(e => e.state === 'ready').length;
+  const photoOn = typeof PH !== 'undefined' && PH.on;
+  const parts = [
+    ['streets and buildings', nT >= 12 && inflight === 0],
+    ['landmarks', HILLS_READY && MON_SITES.every(S => S.obj || Math.hypot(S.x - cx, S.y - cy) > Math.min(S.range || 1300, 900))],
+    ['trams and U-Bahn', !window.__transit || !window.__transit.on || !!window.__transit.ready],
+    ...(photoOn ? [['photo city', !!PH.nearOK]] : []),
+  ];
+  const done = parts.every(p => p[1]);
+  START.calm = done ? START.calm + dt : 0;                  // hold a moment so the last tiles settle
+  const timeout = performance.now() - START.t0 > 45000;
+  const p = startEl.querySelector('p');
+  if (START.calm > 1.2 || timeout) {
+    START.ok = true; startEl.style.cursor = 'pointer';
+    p.innerHTML = 'Click to start walking.<br>Move with W A S D, look with the mouse.';
+    return;
+  }
+  const txt = 'Getting Unter den Linden ready…<br><span style="font-size:12px;opacity:.75">' + parts.map(([n, ok]) => (ok ? '✓ ' : '· ') + n).join('&nbsp;&nbsp; ') + '</span>';
+  if (txt !== START.last) { p.innerHTML = txt; START.last = txt; startEl.style.cursor = 'progress'; }
+}
 canvas.addEventListener('click', () => { if (!locked && !isTouch) canvas.requestPointerLock?.(); });
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; });
 document.addEventListener('mousemove', e => {
@@ -14657,6 +14681,7 @@ function frame() {
   if ((grassAcc += dt) > 0.35) { grassAcc = 0; grassUpdate(); terrainUpdate(); }
   if ((sigAcc += dt) > 0.25) { sigAcc = 0; signalsUpdate(tNow); }
   eyeFocus.dt = Math.min(0.1, dt || 1 / 60);
+  try { startReadyTick(dt); } catch (e) { window.__startErr = String(e && e.stack || e); START.ok = true; }   // never let the start check stop the walk
   photoTick(dt);
   composer.render();
   drawMini();
@@ -15022,7 +15047,7 @@ async function photoInit() {
     PH.root = phNode(j.root, PH_ROOT, [0, 0, 0]); PH.ok = true; info.textContent = '';
     let pref = null; try { pref = localStorage.getItem('berlin-photo'); } catch (e) {}
     const q = new URLSearchParams(location.search).get('photo');
-    phSet(q !== null ? q !== '0' : pref !== '0');
+    phSet(q !== null ? q !== '0' : pref === '1');           // off by default: the built city reads better at street level; O turns photos on
   } catch (e) {
     PH.ok = false; btn.disabled = true; btn.style.opacity = 0.45;
     info.textContent = 'opens in the Mac version (the city server is out of reach here)';
