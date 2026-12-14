@@ -14648,6 +14648,7 @@ function frame() {
   const rawDt = clock.getDelta(), dt = Math.min(rawDt, 0.1);
   qualityWatch(rawDt);
   navTick(dt);
+  tourTick(dt);
   camera.rotation.set(pitch, yaw, 0);
   if (BOATS) BOATS.userData.bob(clock.elapsedTime);
   if (SAILING && !window.__transitHold) SAILING.userData.step(dt, clock.elapsedTime);
@@ -14705,6 +14706,101 @@ const s0 = manifest.start; teleport(s0.x, s0.y, s0.look);
   if (q.has('season')) document.querySelector(`.season button[data-s="${q.get('season')}"]`)?.click(); }
 document.getElementById('sub').textContent = manifest.subtitle;
 document.querySelector('#info h1').textContent = CITY.toUpperCase();
+// ================================================================== TOUR: a loop over Berlin from where you stand, and back
+// Flies past the city's landmarks (the 'Go to a place' list within a radius), nearest-first with a 2-opt clean-up so the loop
+// doesn't cross itself, pauses at each one and comes back down to the starting point. With 'Compare', a Google Earth window
+// beside it is moved to the same landmark at each stop (Earth's own photo 3D, for a side-by-side check).
+// URL: ?tour=auto starts it after the start click, &tourr=metres (radius, default 6500), &tourspeed=m/s (default 60),
+//      &compare=1 opens Google Earth on the right half of the screen with the start click.
+const TQ = new URLSearchParams(location.search);
+const TOUR = { active: false, stops: [], i: 0, phase: 'fly', hold: 0, from: null, x: 0, y: 0, h: 1.7, earth: null,
+  ALT: 140, DV: 260, HOLD: 6, SPD: +(TQ.get('tourspeed') || 60), R: +(TQ.get('tourr') || 6500), start: null, yawS: 0, pitchS: 0 };
+const tourLL = (x, y) => [PH_LAT0 + y / PH_KY, PH_LON0 + x / PH_KX];
+function tourGround(x, y) { try { return typeof phBase === 'function' && PH.base ? phBase(x, y) : 36; } catch (e) { return 36; } }
+function tourEarthURL(tx, ty, hx, hy, dist, tiltDeg) {                       // look at (tx,ty) from a camera standing back along (hx,hy)
+  const [lat, lon] = tourLL(tx, ty), heading = ((Math.atan2(hx, hy) * 180 / Math.PI) + 360) % 360;
+  return `https://earth.google.com/web/@${lat.toFixed(6)},${lon.toFixed(6)},${tourGround(tx, ty).toFixed(1)}a,${dist.toFixed(0)}d,35y,${heading.toFixed(1)}h,${tiltDeg.toFixed(1)}t,0r`;
+}
+function tourEarth(url) { try { if (TOUR.earth && !TOUR.earth.closed) TOUR.earth.location.href = url; } catch (e) {} }
+function tourOpenEarth() {                                                    // must run inside a click
+  TOUR.HOLD = Math.max(TOUR.HOLD, 15);                                       // Earth reloads at each stop and needs ~10 s to fly in
+  const w = Math.round(screen.availWidth / 2), h = screen.availHeight, l = (screen.availLeft || 0) + w;
+  TOUR.earth = window.open('about:blank', 'berlin-earth', `left=${l},top=${screen.availTop || 0},width=${w},height=${h}`);
+}
+function tourPlan(sx, sy) {
+  const seen = [], pts = [];
+  for (const p of manifest.places) {
+    const d = Math.hypot(p.x - sx, p.y - sy); if (d < 200 || d > TOUR.R) continue;
+    if (seen.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 300)) continue;
+    seen.push(p); pts.push({ name: p.name, x: p.x, y: p.y });
+  }
+  const order = [], left = pts.slice(); let cx = sx, cy = sy;                 // nearest neighbour
+  while (left.length) { let bi = 0, bd = 1e18; left.forEach((p, i) => { const d = Math.hypot(p.x - cx, p.y - cy); if (d < bd) { bd = d; bi = i; } }); const p = left.splice(bi, 1)[0]; order.push(p); cx = p.x; cy = p.y; }
+  const P = [{ x: sx, y: sy }, ...order, { x: sx, y: sy }], D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  for (let improved = true, n = 0; improved && n < 50; n++) { improved = false;     // 2-opt: uncross the loop
+    for (let i = 1; i < P.length - 2; i++) for (let k = i + 1; k < P.length - 1; k++)
+      if (D(P[i - 1], P[i]) + D(P[k], P[k + 1]) > D(P[i - 1], P[k]) + D(P[i], P[k + 1]) + 1) { P.splice(i, k - i + 1, ...P.slice(i, k + 1).reverse()); improved = true; } }
+  const stops = P.slice(1, -1).map((L, j) => {                               // a viewpoint for each: back along the way we come in
+    const prev = j ? P[j] : { x: sx, y: sy }; let dx = L.x - prev.x, dy = L.y - prev.y; const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+    return { ...L, vx: L.x - dx * TOUR.DV, vy: L.y - dy * TOUR.DV, dx, dy };
+  });
+  return stops;
+}
+function tourStart() {
+  const sx = camera.position.x, sy = -camera.position.z;
+  TOUR.start = { x: sx, y: sy, yaw, pitch }; TOUR.stops = tourPlan(sx, sy); TOUR.i = 0; TOUR.phase = 'fly';
+  TOUR.x = sx; TOUR.y = sy; TOUR.h = camera.position.y; TOUR.yawS = yaw; TOUR.pitchS = pitch; TOUR.active = true; fly = true;
+  const len = TOUR.stops.reduce((a, s, i) => a + Math.hypot(s.vx - (i ? TOUR.stops[i - 1].vx : sx), s.vy - (i ? TOUR.stops[i - 1].vy : sy)), 0);
+  tourHud(`Tour of Berlin: ${TOUR.stops.length} places, ${(len / 1000).toFixed(1)} km, about ${Math.round((len / TOUR.SPD + TOUR.stops.length * TOUR.HOLD) / 60)} min · Esc stops`);
+  const fx = -Math.sin(yaw), fy = Math.cos(yaw);                              // Earth: the same start view
+  tourEarth(tourEarthURL(sx + fx * 180, sy + fy * 180, fx, fy, 260, 72));
+}
+function tourStop(msg) { TOUR.active = false; tourHud(msg || ''); }
+let tourHudEl = null;
+function tourHud(t) {
+  if (!tourHudEl) { tourHudEl = document.createElement('div'); tourHudEl.style.cssText = 'position:fixed;left:50%;top:64px;transform:translateX(-50%);background:rgba(20,22,26,.78);color:#fff;font:13px system-ui;padding:7px 14px;border-radius:10px;z-index:30;pointer-events:none'; document.body.appendChild(tourHudEl); }
+  tourHudEl.textContent = t; tourHudEl.style.display = t ? '' : 'none';
+}
+const tourAng = (a, b, k) => { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * k; };
+function tourTick(dt) {
+  if (!TOUR.active) return;
+  const S = TOUR.start, last = TOUR.i >= TOUR.stops.length, st = last ? null : TOUR.stops[TOUR.i];
+  const gx = last ? S.x : st.vx, gy = last ? S.y : st.vy, lx = last ? S.x - Math.sin(S.yaw) * 300 : st.x, ly = last ? S.y + Math.cos(S.yaw) * 300 : st.y;
+  const dx = gx - TOUR.x, dy = gy - TOUR.y, dist = Math.hypot(dx, dy);
+  if (TOUR.phase === 'fly') {
+    const step = Math.min(dist, TOUR.SPD * dt * Math.min(1, 0.25 + dist / 400));          // ease into each stop
+    if (dist > 0.5) { TOUR.x += dx / dist * step; TOUR.y += dy / dist * step; }
+    const hT = last ? (dist < 500 ? EYE + (TOUR.ALT - EYE) * dist / 500 : TOUR.ALT) : TOUR.ALT;
+    TOUR.h += (hT - TOUR.h) * Math.min(1, dt * 0.9);
+    if (dist < 1.5 && (!last || TOUR.h < EYE + 0.6)) {
+      if (last) { teleport(S.x, S.y); yaw = S.yaw; pitch = S.pitch; fly = false; tourStop(''); tourHud('Back at the start · tour complete'); setTimeout(() => tourHud(''), 6000); return; }
+      TOUR.phase = 'hold'; TOUR.hold = TOUR.HOLD;
+      tourHud(`${TOUR.i + 1} / ${TOUR.stops.length} · ${st.name}`);
+      tourEarth(tourEarthURL(st.x, st.y, st.dx, st.dy, Math.hypot(TOUR.DV, TOUR.ALT), Math.atan2(TOUR.DV, TOUR.ALT) * 180 / Math.PI));
+    }
+  } else if ((TOUR.hold -= dt) <= 0) { TOUR.phase = 'fly'; TOUR.i++; if (TOUR.i >= TOUR.stops.length) tourHud('Returning to the start'); }
+  const ld = Math.hypot(lx - TOUR.x, ly - TOUR.y) || 1;
+  const wantYaw = Math.atan2(-(lx - TOUR.x), ly - TOUR.y), wantPitch = -Math.atan2(Math.max(0, TOUR.h - 15), ld);
+  TOUR.yawS = tourAng(TOUR.yawS, wantYaw, Math.min(1, dt * 1.6)); TOUR.pitchS += (Math.max(-0.75, Math.min(0.05, wantPitch)) - TOUR.pitchS) * Math.min(1, dt * 1.6);
+  yaw = TOUR.yawS; pitch = TOUR.pitchS; camera.position.set(TOUR.x, TOUR.h, -TOUR.y);
+}
+addEventListener('keydown', e => { if (e.code === 'Escape' && TOUR.active) { tourStop('Tour stopped'); fly = false; setTimeout(() => tourHud(''), 3000); } });
+{ const row = document.createElement('div'); row.className = 'row';
+  row.innerHTML = '<button id="tourBtn" title="fly a loop over Berlin from here and come back">Tour Berlin</button><button id="tourCmp" title="the same tour with Google Earth beside it">Compare with Google Earth</button>';
+  document.getElementById('info').appendChild(row);
+  document.getElementById('tourBtn').onclick = (e) => { e.target.blur(); TOUR.active ? tourStop('Tour stopped') : tourStart(); };
+  document.getElementById('tourCmp').onclick = (e) => { e.target.blur(); tourOpenEarth(); if (!TOUR.active) tourStart(); else tourEarth(tourEarthURL(TOUR.x, TOUR.y, 0, 1, 400, 60)); };
+  startEl.addEventListener('click', () => { if (!START.ok) return; if (TQ.get('compare') === '1') tourOpenEarth(); if (TQ.get('tour') === 'auto' || TQ.get('compare') === '1') setTimeout(tourStart, 300); });
+}
+window.__tour = { TOUR, tourStart, tourStop, tourPlan, tourEarthURL, START };
+// traffic: off by default (a clean street to look at); the Cars button brings it back, and the choice is remembered
+const CARS = { on: (() => { try { return localStorage.getItem('berlin-cars') === '1'; } catch (e) { return false; } })() };
+function carsApply() { for (const m of [carMesh, headMesh, tailMesh, carShadowMesh, carBeamMesh, ...carMeshes]) m.visible = CARS.on; }
+{ const b = document.createElement('button'); b.id = 'carsBtn'; b.textContent = 'Cars'; b.title = 'street traffic on or off';
+  document.getElementById('tourBtn').parentElement.appendChild(b);
+  const set = (on) => { CARS.on = on; b.classList.toggle('on', on); carsApply(); try { localStorage.setItem('berlin-cars', on ? '1' : '0'); } catch (e) {} };
+  b.onclick = () => { b.blur(); set(!CARS.on); }; set(CARS.on); setInterval(carsApply, 1000); }
+if (TQ.get('compare') === 'frame') for (const id of ['info', 'navbar', 'status']) { const e = document.getElementById(id); if (e) e.style.display = 'none'; }   // beside Google Earth: the view only
 // ================================================================== PHOTO CITY: the official 3D-Meshmodell Berlin 2025, streamed live
 // The photographic mesh (© Berlin Partner für Wirtschaft und Technologie GmbH) is streamed tile by tile from the city's own server
 // and never stored or re-hosted here. Where the server can't be reached (inside Claude's page, which may only load its own files),

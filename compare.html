@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Berlin — our walk beside Google Earth</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; font: 14px -apple-system, system-ui, sans-serif; color: #fff; overflow: hidden; }
+  #walk { position: fixed; left: 0; top: 0; width: 50vw; height: 100vh; border: 0; }
+  #side { position: fixed; left: 50vw; top: 0; width: 50vw; height: 100vh; display: flex; align-items: center; justify-content: center; text-align: center; background: #1b1d21; }
+  #side .box { max-width: 420px; padding: 24px; }
+  button { font: 600 16px system-ui; padding: 12px 22px; border-radius: 10px; border: 0; background: #3b82f6; color: #fff; cursor: pointer; }
+  button:disabled { background: #555; cursor: progress; }
+  #log { margin-top: 14px; font-size: 13px; opacity: .8; line-height: 1.5; }
+</style></head>
+<body>
+<iframe id="walk" src="index.html?compare=frame"></iframe>
+<div id="side"><div class="box">
+  <h2 style="margin:0 0 8px">Our Berlin beside Google Earth</h2>
+  <p style="opacity:.8;margin:0 0 18px">The tour starts on Unter den Linden, flies a loop past 30 places and comes back to the same spot.
+  At every stop Google Earth, in its own window on this half of the screen, moves to the same place.</p>
+  <button id="go" disabled>Loading Unter den Linden…</button>
+  <div id="log"></div>
+</div></div>
+<script>
+const walk = document.getElementById('walk'), go = document.getElementById('go'), log = document.getElementById('log');
+let earth = null, lastKey = '';
+const W = () => { try { return walk.contentWindow; } catch (e) { return null; } };
+setInterval(() => {                                        // the button wakes up when the walk's street is ready
+  const w = W(), T = w && w.__tour;
+  if (T && T.START && T.START.ok && go.disabled && !T.TOUR.active) { go.disabled = false; go.textContent = 'Start the comparison'; }
+  if (!T || !T.TOUR.active) return;
+  const R = T.TOUR, s = R.stops[R.i];
+  const key = R.phase + '|' + R.i;
+  if (key === lastKey) return; lastKey = key;
+  if (R.phase === 'hold' && s) {                           // arrived: Earth goes to the same landmark, seen from the same side
+    goEarth(T.tourEarthURL(s.x, s.y, s.dx, s.dy, Math.hypot(R.DV, R.ALT), Math.atan2(R.DV, R.ALT) * 180 / Math.PI));
+    log.textContent = `${R.i + 1} / ${R.stops.length} · ${s.name}`;
+  }
+}, 400);
+function goEarth(url) { try { if (earth && !earth.closed) earth.location.href = url; } catch (e) {} }
+go.onclick = () => {
+  const w = W(), T = w.__tour, sw = screen.availWidth, sh = screen.availHeight, half = Math.round(sw / 2);
+  T.TOUR.HOLD = 15;                                         // Earth reloads at each stop and needs ~10 s to fly in
+  const x = w.__berlin.camera.position.x, y = -w.__berlin.camera.position.z, yaw = 0;
+  const first = T.tourEarthURL(-1406, -305, -1, 0, 260, 72);  // Earth opens on the same Unter den Linden view, looking to the Gate
+  earth = window.open(first, 'berlin-earth', `left=${(screen.availLeft || 0) + half},top=${screen.availTop || 0},width=${half},height=${sh}`);
+  if (!earth) { log.textContent = 'Safari blocked the Google Earth window: allow pop-ups for localhost and click again.'; return; }
+  w.document.getElementById('start').style.display = 'none';
+  setTimeout(() => T.tourStart(), 9000);                   // give Earth time to open on the start view first
+  go.disabled = true; go.textContent = 'Tour running · Esc in the walk stops it';
+  log.textContent = 'Google Earth opens on the right; the tour starts in a few seconds.';
+};
+</script>
+</body></html>
